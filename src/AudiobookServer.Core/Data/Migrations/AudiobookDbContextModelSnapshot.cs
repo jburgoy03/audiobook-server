@@ -89,12 +89,20 @@ namespace AudiobookServer.Core.Data.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("AuthorOverride")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
                     b.Property<string>("CoverPath")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
                     b.Property<string>("Description")
                         .HasColumnType("text");
+
+                    b.Property<string>("DescriptionSource")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<double>("DurationSeconds")
                         .HasColumnType("double precision");
@@ -127,6 +135,10 @@ namespace AudiobookServer.Core.Data.Migrations
 
                     b.Property<string>("Title")
                         .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("TitleOverride")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
