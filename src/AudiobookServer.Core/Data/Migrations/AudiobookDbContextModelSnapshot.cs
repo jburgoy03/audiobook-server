@@ -244,6 +244,24 @@ namespace AudiobookServer.Core.Data.Migrations
                     b.ToTable("Libraries");
                 });
 
+            modelBuilder.Entity("AudiobookServer.Core.Entities.LibraryGrant", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("LibraryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("GrantedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId", "LibraryId");
+
+                    b.HasIndex("LibraryId");
+
+                    b.ToTable("LibraryGrants");
+                });
+
             modelBuilder.Entity("AudiobookServer.Core.Entities.PlaybackPosition", b =>
                 {
                     b.Property<Guid>("Id")
@@ -461,6 +479,25 @@ namespace AudiobookServer.Core.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("AudiobookServer.Core.Entities.LibraryGrant", b =>
+                {
+                    b.HasOne("AudiobookServer.Core.Entities.Library", "Library")
+                        .WithMany()
+                        .HasForeignKey("LibraryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AudiobookServer.Core.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Library");
 
                     b.Navigation("User");
                 });
