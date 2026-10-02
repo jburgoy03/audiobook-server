@@ -47,6 +47,7 @@ Why these choices:
 | `DB_NETWORK` | `audiobook_default` |
 | `TUNNEL_NETWORK` | `portfolio_portfolio-net` |
 | `SEED_USERNAME` / `SEED_PASSWORD` | Creates the account on first start, only if no user exists. Safe to remove afterwards. On a fresh install, `admin create-user <name> --admin` (below) does the same without a passphrase in `.env`. |
+| `GOOGLE_BOOKS_API_KEY` | Optional. Lets the admin page's blurb fetch ask Google Books (first, ahead of Open Library). Without it, Open Library only. A Google Cloud API key, "Public data", restricted to the Books API. Locally: user-secret `Blurbs:GoogleBooksApiKey`. |
 
 Editing without an editor (no arrow keys over some terminals): set values with
 `sed`, and the passphrase with `read -s` so it never shows or lands in history:
@@ -235,6 +236,7 @@ Over SSH on the server, one at a time:
 Nothing else is needed: no database edits, no restart. If `./AudiobookServer.Api` is
 ever missing from an image, `dotnet AudiobookServer.Api.dll admin …` is the same
 command.
+
 
 ## Still manual
 
