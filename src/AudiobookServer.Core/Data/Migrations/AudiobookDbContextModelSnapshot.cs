@@ -93,6 +93,9 @@ namespace AudiobookServer.Core.Data.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("ContentVersion")
+                        .HasColumnType("text");
+
                     b.Property<string>("CoverPath")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
