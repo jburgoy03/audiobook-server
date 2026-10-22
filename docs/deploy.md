@@ -24,7 +24,7 @@ Why these choices:
 
 - **ffmpeg is installed in the image.** The `aspnet` base has none, and the scanner
   needs `ffprobe` (durations, chapters, mp3 packet counts) and `ffmpeg` (covers).
-- **Host port 5043, not 8080.** On this server, another service is likely there.
+- **Host port 5043, not 8080.** Another service on this server already uses 8080.
 - **Same library path inside and out.** The library was scanned outside a container,
   so `Libraries.RootPath` is `/mnt/media/audiobooks`. Mounting it elsewhere would
   make every stream 404.
@@ -237,6 +237,11 @@ Nothing else is needed: no database edits, no restart. If `./AudiobookServer.Api
 ever missing from an image, `dotnet AudiobookServer.Api.dll admin …` is the same
 command.
 
+## Exposure
+
+The audiobook stack has no inbound port: the tunnel dials out, the API is published
+on the Tailscale address only, and Postgres on `127.0.0.1`. The machine runs other
+services too; their exposure review is kept outside this public repo.
 
 ## Still manual
 
