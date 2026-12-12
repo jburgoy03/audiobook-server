@@ -110,7 +110,8 @@ public class AdminCommandTests(ApiFixture api)
             var accounts = scope.ServiceProvider.GetRequiredService<AccountAdmin>();
             Assert.True((await accounts.DisableAsync((await accounts.FindAsync(name))!, actingUserId: null)).Succeeded);
         }
-        Assert.Equal(HttpStatusCode.Forbidden, (await LoginAsync(name, NewPassphrase)).StatusCode);
+        // Disabled answers like a lockout, even to the right passphrase (AuthEndpoints).
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await LoginAsync(name, NewPassphrase)).StatusCode);
 
         var users = await RunAsync(["users"]);
         Assert.Matches($"{name} .*disabled", users.Output);

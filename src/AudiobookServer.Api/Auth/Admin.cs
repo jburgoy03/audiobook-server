@@ -59,7 +59,7 @@ public static class AdminUserManagerExtensions
     /// column alone leaves every existing session with its old answer. Updating the
     /// security stamp (which also saves the user, IsAdmin included) makes those
     /// sessions stale:
-    /// - the cookie is rebuilt or rejected at its next stamp validation (30 minutes),
+    /// - the cookie is rebuilt or rejected at its next stamp validation (5 minutes; AuthSetup),
     /// - refresh tokens are rejected immediately,
     /// - an access token already issued stays valid until it expires (1 hour). Bearer
     ///   tokens carry no stamp check of their own; that's the accepted gap.

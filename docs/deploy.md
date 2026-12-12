@@ -46,6 +46,7 @@ Why these choices:
 | `HOST_PORT` | `5043` |
 | `DB_NETWORK` | `audiobook_default` |
 | `TUNNEL_NETWORK` | `portfolio_portfolio-net` |
+| `TUNNEL_SUBNET` | The tunnel network's subnet, e.g. `172.19.0.0/16`: `docker network inspect portfolio_portfolio-net --format '{{(index .IPAM.Config 0).Subnet}}'`. Required. Only a proxy in this range is believed about the client's address and HTTPS (`ForwardedHeaders:KnownNetworks`). Wrong or missing, and every visitor shares cloudflared's address (one login rate limit for everyone) and the cookie loses `Secure`. |
 | `SEED_USERNAME` / `SEED_PASSWORD` | Creates the account on first start, only if no user exists. Safe to remove afterwards. On a fresh install, `admin create-user <name> --admin` (below) does the same without a passphrase in `.env`. |
 | `GOOGLE_BOOKS_API_KEY` | Optional. Lets the admin page's blurb fetch ask Google Books (first, ahead of Open Library). Without it, Open Library only. A Google Cloud API key, "Public data", restricted to the Books API. Locally: user-secret `Blurbs:GoogleBooksApiKey`. |
 
@@ -67,7 +68,9 @@ From Windows: commit and push. Then on the server (one at a time):
 2. If there are new migrations: `dotnet build`, then
    `dotnet ef database update --project src/AudiobookServer.Core --startup-project src/AudiobookServer.Api`
    (uses the server's user-secret connection string).
-3. `docker build -t audiobook-server:latest .`
+3. `docker build --pull -t audiobook-server:latest .` (`--pull` refreshes the base
+   images, which is how .NET and Debian security fixes, ffmpeg's included, arrive.
+   Rebuild at least monthly even without code changes.)
 4. If `deploy/docker-compose.yml` changed: `cp deploy/docker-compose.yml /opt/docker/audiobook/`
 5. `cd /opt/docker/audiobook && docker compose up -d`
 6. `docker logs audiobook-api --tail 30`
@@ -227,10 +230,10 @@ also be mounted in `deploy/docker-compose.yml`, at the same path, first.
 Over SSH on the server, one at a time:
 
 1. See the state of things: `docker exec audiobook-api ./AudiobookServer.Api admin users`
-2. Forgotten passphrase: `docker exec -it audiobook-api ./AudiobookServer.Api admin reset-password dean`
+2. Forgotten passphrase: `docker exec -it audiobook-api ./AudiobookServer.Api admin reset-password <admin>`
    (prompts twice; ends your other sessions; clears a lockout).
 3. Account disabled, or still locked after too many attempts:
-   `docker exec audiobook-api ./AudiobookServer.Api admin enable dean`
+   `docker exec audiobook-api ./AudiobookServer.Api admin enable <admin>`
 4. Sign in again.
 
 Nothing else is needed: no database edits, no restart. If `./AudiobookServer.Api` is
@@ -243,6 +246,24 @@ The audiobook stack has no inbound port: the tunnel dials out, the API is publis
 on the Tailscale address only, and Postgres on `127.0.0.1`. The machine runs other
 services too; their exposure review is kept outside this public repo.
 
+The container runs read-only (`/data` and a `/tmp` tmpfs are the only writable
+places), with no Linux capabilities, `no-new-privileges`, and limits on processes and
+memory. ffprobe and ffmpeg parse every file in the library, and downloads come from
+outside: this limits what a crafted file could do if it ever got code running.
+
+In the API (2026-12-12): login, refresh and change-password are limited to 10
+attempts per minute per client address, whatever the path's spelling; unsafe
+cookie-authenticated requests from another origin are refused (`Sec-Fetch-Site`);
+responses carry CSP, HSTS (over HTTPS), `nosniff`, frame and referrer headers.
+
+Checks after a deploy, from outside (signed out):
+
+- `curl -sI https://audiobooks.deanburgoyne.dev/api/server-info` shows
+  `content-security-policy`, `strict-transport-security` and `x-content-type-options`.
+- Eleven rapid failed logins with a made-up name to `/API/auth/login` get ten 401s,
+  then 429 from the API. (The exact path `/api/auth/login` hits Cloudflare's own rule
+  at the sixth.)
+
 ## Still manual
 
 - No CI: images are built on the server. Planned: GitHub Actions → GHCR → deploy over
@@ -254,4 +275,7 @@ services too; their exposure review is kept outside this public repo.
   10-second period and block). Verified: the sixth rapid attempt gets Cloudflare's 429
   (error 1015) and never reaches the API. It slows guessing across accounts; it can't
   stop someone locking out a known name (five tries fit in one window). `admin enable`
-  undoes that. It doesn't apply over Tailscale.
+  undoes that. It doesn't apply over Tailscale. **It matches the exact path only**:
+  `/API/auth/login` or `/api/auth/login/` went around it (found 2026-12-12), which is
+  why the API now limits these endpoints itself and a WAF custom rule blocks the other
+  spellings at the edge.

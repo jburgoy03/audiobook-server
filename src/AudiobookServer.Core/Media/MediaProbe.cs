@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -144,36 +143,33 @@ public class FfprobeMediaProbe(string executable = "ffprobe") : IMediaProbe
         }
     }
 
+    /// <summary>
+    /// Generous: probing is quick (packet-counting 45 minutes of mp3 takes 0.07 s), so a
+    /// run this long means ffprobe is stuck, not slow.
+    /// </summary>
+    private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
+
     private async Task<FfprobeOutput> RunAsync(string path, CancellationToken ct, params string[] args)
     {
-        var psi = new ProcessStartInfo(executable)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
         // ArgumentList escapes each item, so paths with spaces and quotes are safe.
-        psi.ArgumentList.Add("-v");
-        psi.ArgumentList.Add("error");
-        foreach (var arg in args)
-            psi.ArgumentList.Add(arg);
-        psi.ArgumentList.Add(path);
+        // InputGuard: local files only (see ExternalProcess).
+        string[] arguments = ["-v", "error", .. ExternalProcess.InputGuard, .. args, path];
 
-        using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Could not start {executable}.");
+        ExternalProcess.Result run;
+        try
+        {
+            run = await ExternalProcess.RunAsync(executable, arguments, Timeout, ct);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new MediaProbeException($"{ex.Message} ('{path}')");
+        }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+        var stdout = run.Stdout;
+        var stderr = run.Stderr;
 
-        await process.WaitForExitAsync(ct);
-
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-
-        if (process.ExitCode != 0)
-            throw new MediaProbeException($"ffprobe exited {process.ExitCode} for '{path}': {stderr.Trim()}");
+        if (run.ExitCode != 0)
+            throw new MediaProbeException($"ffprobe exited {run.ExitCode} for '{path}': {stderr.Trim()}");
 
         try
         {

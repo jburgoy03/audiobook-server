@@ -43,6 +43,13 @@ public static class ProgressEndpoints
     // from that device look newest, so nothing is allowed to claim the future.
     private static readonly TimeSpan AllowedClockLead = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// Devices one account may register. The client picks the ID, so without a cap one
+    /// signed-in client could create rows without end. A person has a few browsers and
+    /// phones; past this, reports still save, just without a device.
+    /// </summary>
+    public const int MaxDevicesPerUser = 50;
+
     public static IEndpointRouteBuilder MapProgressEndpoints(this IEndpointRouteBuilder app)
     {
         // Every position for the signed-in user, most recent first. Feeds the web
@@ -210,6 +217,9 @@ public static class ProgressEndpoints
         var device = await db.Devices.FirstOrDefaultAsync(d => d.Id == id, ct);
         if (device is null)
         {
+            if (await db.Devices.CountAsync(d => d.UserId == userId, ct) >= MaxDevicesPerUser)
+                return null;
+
             db.Devices.Add(new Device
             {
                 Id = id,

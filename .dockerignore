@@ -5,7 +5,7 @@
 web/dist/
 src/AudiobookServer.Api/data/
 src/AudiobookServer.Api/wwwroot/
-.env
+**/.env
 .git/
 .vs/
 .vscode/

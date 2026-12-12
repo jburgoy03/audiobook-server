@@ -91,6 +91,30 @@ public class AdminUserTests(ApiFixture api)
     }
 
     [Fact]
+    public async Task Wrong_current_passphrases_count_toward_the_lockout()
+    {
+        // A stolen session must not be a way to guess the passphrase without limit.
+        var created = await CreateAsync();
+        using var client = await api.CookieClientAsync(created.Username, created.TemporaryPassword);
+
+        // Identity locks out on the fifth failure, and that attempt already answers 429.
+        for (var i = 0; i < 5; i++)
+        {
+            var wrong = await client.PostAsJsonAsync("/api/auth/change-password",
+                new { currentPassword = $"wrong guess number {i}", newPassword = ChosenPassphrase });
+            Assert.Equal(i < 4 ? HttpStatusCode.BadRequest : HttpStatusCode.TooManyRequests, wrong.StatusCode);
+        }
+
+        // Locked now: even the right one is refused, and the passphrase is unchanged.
+        var right = await client.PostAsJsonAsync("/api/auth/change-password",
+            new { currentPassword = created.TemporaryPassword, newPassword = ChosenPassphrase });
+        Assert.Equal(HttpStatusCode.TooManyRequests, right.StatusCode);
+
+        var me = await client.GetFromJsonAsync<CurrentUser>("/api/auth/me", ApiFixture.Json);
+        Assert.True(me!.MustChangePassword);
+    }
+
+    [Fact]
     public async Task A_taken_name_is_409()
     {
         using var admin = await api.CookieClientAsync();
@@ -111,7 +135,7 @@ public class AdminUserTests(ApiFixture api)
     }
 
     [Fact]
-    public async Task Disabling_ends_sessions_and_says_disabled_only_to_the_right_passphrase()
+    public async Task Disabling_ends_sessions_and_answers_like_a_lockout_whatever_the_passphrase()
     {
         var (name, password) = await SettledUserAsync();
         var tokens = await api.LoginForTokensAsync(name, password);
@@ -126,14 +150,14 @@ public class AdminUserTests(ApiFixture api)
             Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
         }
 
+        // The right passphrase and a wrong one get the same answer, so a disabled
+        // account can't be used to test guesses (which never count toward a lockout).
         var right = await LoginAsync(name, password);
-        Assert.Equal(HttpStatusCode.Forbidden, right.StatusCode);
-        Assert.Contains("disabled", await right.Content.ReadAsStringAsync());
-
-        // A guesser sees an ordinary lockout, not "disabled".
         var wrong = await LoginAsync(name, "a wrong guess entirely");
+        Assert.Equal(HttpStatusCode.TooManyRequests, right.StatusCode);
         Assert.Equal(HttpStatusCode.TooManyRequests, wrong.StatusCode);
-        Assert.DoesNotContain("disabled", await wrong.Content.ReadAsStringAsync());
+        // Bodies differ only in their trace ID.
+        Assert.Equal(await DetailAsync(wrong), await DetailAsync(right));
 
         var users = await admin.GetFromJsonAsync<AccountSummary[]>("/api/admin/users", ApiFixture.Json);
         Assert.True(Assert.Single(users!, u => u.Id == id).Disabled);
@@ -199,6 +223,9 @@ public class AdminUserTests(ApiFixture api)
         await api.CreateUserAsync(name, ChosenPassphrase);
         return (name, ChosenPassphrase);
     }
+
+    private static async Task<string?> DetailAsync(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("detail").GetString();
 
     private async Task<HttpResponseMessage> LoginAsync(string username, string password)
     {

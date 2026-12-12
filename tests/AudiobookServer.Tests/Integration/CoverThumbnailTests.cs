@@ -60,6 +60,30 @@ public class CoverThumbnailTests(ApiFixture api)
     }
 
     [SkippableFact]
+    public async Task A_cover_ffmpeg_cant_scale_is_not_retried_until_it_changes()
+    {
+        // Otherwise each request for a broken (or hostile) cover would start another
+        // ffmpeg. The marker sits beside where the thumbnail would be.
+        Skip.IfNot(FfmpegAvailable.Value, "ffmpeg isn't on the PATH.");
+        var directory = Path.Combine(Path.GetTempPath(), "covers-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new FfmpegCoverStore(directory);
+            Directory.CreateDirectory(directory);
+            var bookId = Guid.NewGuid();
+            await File.WriteAllBytesAsync(Path.Combine(directory, $"{bookId}.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]);
+
+            Assert.Null(await store.ThumbnailAsync($"{bookId}.jpg", 640));
+            Assert.True(File.Exists(Path.Combine(directory, "thumbs", $"{bookId}-640.jpg.failed")));
+            Assert.Null(await store.ThumbnailAsync($"{bookId}.jpg", 640));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [SkippableFact]
     public async Task A_thumbnail_is_made_once_and_revalidates_like_the_original()
     {
         var bookId = await BookWithCoverAsync(2000, 1500);

@@ -4,11 +4,11 @@ using System.Text.Json.Serialization;
 using AudiobookServer.Api.Auth;
 using AudiobookServer.Api.Cli;
 using AudiobookServer.Api.Endpoints;
+using AudiobookServer.Api.Security;
 using AudiobookServer.Core.Data;
 using AudiobookServer.Core.Media;
 using AudiobookServer.Core.Metadata;
 using AudiobookServer.Core.Scanning;
-using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Console;
 
@@ -63,17 +63,19 @@ builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
 
 // In production the API sits behind cloudflared (and is otherwise reachable only over
-// Tailscale), which forwards plain HTTP with X-Forwarded-Proto: https. Honouring it
-// makes Request.IsHttps true, so the auth cookie is marked Secure. The proxy lists
-// are cleared because the proxy's address isn't fixed; that's acceptable only because
-// nothing but the tunnel and the tailnet can reach the port, and the worst a forged
-// header can do is add the Secure flag.
-builder.Services.Configure<ForwardedHeadersOptions>(o =>
-{
-    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    o.KnownIPNetworks.Clear();
-    o.KnownProxies.Clear();
-});
+// Tailscale), which forwards plain HTTP with X-Forwarded-Proto: https and the client's
+// address in X-Forwarded-For. Honouring them makes Request.IsHttps true (so the auth
+// cookie is Secure) and gives the login rate limiter the real client address. Only
+// proxies listed in ForwardedHeaders:KnownNetworks / KnownProxies are believed
+// (Security/TrustedProxies.cs); with none listed, loopback only.
+builder.Services.AddTrustedProxies(builder.Configuration);
+
+// Per-address limit on login, refresh and change-password (Security/AuthRateLimiting.cs).
+builder.Services.AddAuthRateLimiting();
+
+// HSTS on HTTPS responses outside development: a year, this host only (other
+// subdomains of the domain are not this app's to commit).
+builder.Services.AddHsts(o => o.MaxAge = TimeSpan.FromDays(365));
 
 // Every error body is RFC 7807 ProblemDetails ({ title, status, detail }), so a
 // client parses one shape. Endpoints return Results.Problem; this covers the rest
@@ -102,12 +104,22 @@ if (!generatingOpenApiDocument)
 app.UseExceptionHandler();
 app.UseForwardedHeaders();
 
+// After UseForwardedHeaders, so both see the request's real scheme and host.
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.UseMiddleware<SecurityHeaders>();
+}
+
+// Before anything acts on a request: a cross-origin form post never reaches an
+// endpoint (Security/CrossSiteRequestGuard.cs).
+app.UseMiddleware<CrossSiteRequestGuard>();
+
 // The built web client (wwwroot, populated by the Docker build). Served before
 // authentication, so the login page can load: it's code and fonts, never data.
 // Vite fingerprints everything under /assets, so those can be cached forever;
 // index.html must not be, or a deploy would never reach a returning browser.
-app.UseDefaultFiles();
-app.UseStaticFiles(new StaticFileOptions
+var webClientFiles = new StaticFileOptions
 {
     OnPrepareResponse = ctx =>
     {
@@ -116,10 +128,13 @@ app.UseStaticFiles(new StaticFileOptions
                 ? "public, max-age=31536000, immutable"
                 : "no-cache";
     }
-});
+};
+app.UseDefaultFiles();
+app.UseStaticFiles(webClientFiles);
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 if (app.Environment.IsDevelopment())
 {
@@ -142,7 +157,10 @@ app.MapFallback("/api/{**path}", () => Results.NotFound());
 
 // Client-side routes (/books/:id) are real URLs: reloading one must return the app,
 // which then routes itself. Anonymous, like the static files above.
-app.MapFallbackToFile("index.html").AllowAnonymous();
+// The same options as above: without them the fallback sends index.html with no
+// Cache-Control at all, browsers cache it heuristically (iPhone Safari for a good
+// while), and a phone reopening a book page keeps loading the previous deploy.
+app.MapFallbackToFile("index.html", webClientFiles).AllowAnonymous();
 
 app.Run();
 

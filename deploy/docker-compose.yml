@@ -21,6 +21,12 @@ services:
       Auth__SeedUser__Password: ${SEED_PASSWORD:-}
       # Optional: without it, blurbs come from Open Library only.
       Blurbs__GoogleBooksApiKey: ${GOOGLE_BOOKS_API_KEY:-}
+      # The tunnel network's subnet: cloudflared is the one proxy whose
+      # X-Forwarded-For and X-Forwarded-Proto are believed. Without it the API sees
+      # every visitor as cloudflared's address (one shared login rate limit) and
+      # plain HTTP (no Secure cookie). Find it with:
+      #   docker network inspect portfolio_portfolio-net --format '{{(index .IPAM.Config 0).Subnet}}'
+      ForwardedHeaders__KnownNetworks__0: ${TUNNEL_SUBNET:?set TUNNEL_SUBNET to the tunnel network's subnet}
     volumes:
       # Read-only: the server never writes to the library. Mounted at the same
       # path as on the host, because Libraries.RootPath in the database already
@@ -40,6 +46,20 @@ services:
     networks:
       - db
       - tunnel
+
+    # Containment, in case a crafted media file ever gets code running through
+    # ffprobe or ffmpeg (both parse every file in the library). The app only writes
+    # to /data (covers, keys) and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Caps a pile-up of stuck ffmpeg processes, or anything else run away.
+    pids_limit: 256
+    mem_limit: 1g
 
 networks:
   db:

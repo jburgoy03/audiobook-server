@@ -52,6 +52,33 @@ public class ProgressTests(ApiFixture api)
     }
 
     [Fact]
+    public async Task Devices_past_the_cap_are_not_registered_but_reports_still_save()
+    {
+        // The client chooses device IDs, so one account mustn't be able to add rows
+        // without end. Its own account, so other tests' devices don't count.
+        var name = "devices-" + Guid.NewGuid().ToString("N")[..8];
+        const string password = "a passphrase for the device cap";
+        await api.CreateUserAsync(name, password);
+        using var client = await api.BearerClientAsync(name, password);
+        var book = await api.CreateBookAsync(3600, libraryId: api.PublicLibraryId);
+
+        for (var i = 0; i < ProgressEndpoints.MaxDevicesPerUser; i++)
+        {
+            var registered = await PostAsync(client, Report(book, 10, Guid.NewGuid(), isOverride: true));
+            Assert.NotNull(registered.Progress.DeviceId);
+        }
+
+        var extra = await PostAsync(client, Report(book, 20, Guid.NewGuid(), isOverride: true));
+        Assert.True(extra.Accepted);
+        Assert.Equal(20, extra.Progress.PositionSeconds);
+        Assert.Null(extra.Progress.DeviceId);
+
+        await using var db = api.NewDbContext();
+        var userId = await api.UserIdAsync(name);
+        Assert.Equal(ProgressEndpoints.MaxDevicesPerUser, db.Devices.Count(d => d.UserId == userId));
+    }
+
+    [Fact]
     public async Task A_book_without_progress_returns_204()
     {
         using var client = await api.BearerClientAsync();

@@ -4,7 +4,7 @@ Goal: the jobs that belong on the server, not in a browser, are commands run ove
 SSH:
 
 ```
-docker exec audiobook-api ./AudiobookServer.Api admin reset-password dean
+docker exec audiobook-api ./AudiobookServer.Api admin reset-password <admin>
 docker exec audiobook-api ./AudiobookServer.Api admin scan LibriVox --force
 ```
 

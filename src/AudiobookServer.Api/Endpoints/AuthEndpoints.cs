@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using AudiobookServer.Api.Auth;
+using AudiobookServer.Api.Security;
 using AudiobookServer.Core.Entities;
 using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -29,7 +30,7 @@ public static class AuthEndpoints
         // no body. Without it (Android), the bearer handler writes the token response:
         // { tokenType, accessToken, expiresIn, refreshToken }.
         auth.MapPost("/login", async Task<Results<EmptyHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> (
-            LoginRequest request, bool? useCookies, SignInManager<User> signIn, UserManager<User> users) =>
+            LoginRequest request, bool? useCookies, SignInManager<User> signIn) =>
         {
             signIn.AuthenticationScheme = useCookies == true
                 ? IdentityConstants.ApplicationScheme
@@ -40,21 +41,13 @@ public static class AuthEndpoints
 
             if (result.IsLockedOut)
             {
-                // Disabling is a lockout without end, so it lands here too, where "too many
-                // attempts" would only confuse. Say "disabled", but only to someone holding
-                // the right passphrase: a guesser learns nothing they didn't already know.
-                // (A locked-out sign-in never checks the passphrase, so check it here; this
-                // doesn't count as a failed attempt.)
-                if (await users.FindByNameAsync(request.Username) is { } user &&
-                    AccountAdmin.IsDisabled(user) &&
-                    await users.CheckPasswordAsync(user, request.Password))
-                {
-                    return TypedResults.Problem(
-                        "This account is disabled.", statusCode: StatusCodes.Status403Forbidden);
-                }
-
+                // Too many failures and disabled (a lockout without end) get one answer.
+                // Until 2026-12 a disabled account said "disabled" to whoever held the
+                // right passphrase, which meant checking the passphrase on every attempt,
+                // uncounted: unlimited guessing against any disabled account, and a
+                // guessed passphrase would be live the day it was re-enabled.
                 return TypedResults.Problem(
-                    "Too many failed attempts. Try again in a few minutes.",
+                    "This account is locked. Try again in a few minutes, or ask the admin.",
                     statusCode: StatusCodes.Status429TooManyRequests);
             }
 
@@ -67,7 +60,8 @@ public static class AuthEndpoints
         })
         // The bearer form's body, written by the sign-in handler (none with cookies).
         .Produces<AccessTokenResponse>()
-        .AllowAnonymous();
+        .AllowAnonymous()
+        .RequireRateLimiting(AuthRateLimiting.Policy);
 
         // Anonymous because the access token may already have expired; the refresh token
         // is the credential. The security-stamp check means a password change ends
@@ -89,7 +83,8 @@ public static class AuthEndpoints
             return TypedResults.SignIn(principal, authenticationScheme: IdentityConstants.BearerScheme);
         })
         .Produces<AccessTokenResponse>()
-        .AllowAnonymous();
+        .AllowAnonymous()
+        .RequireRateLimiting(AuthRateLimiting.Policy);
 
         // Clears the cookie. Anonymous so that signing out with an already-expired
         // session still succeeds. Bearer clients sign out by discarding their tokens.
@@ -119,6 +114,20 @@ public static class AuthEndpoints
             if (await users.GetUserAsync(principal) is not { } user)
                 return Results.Unauthorized();
 
+            // The current passphrase is checked here with lockout on, so wrong guesses
+            // count like failed sign-ins. UserManager.ChangePasswordAsync alone doesn't
+            // count them, which let anyone holding a stolen session guess the passphrase
+            // without limit, then change it and own the account.
+            var current = await signIn.CheckPasswordSignInAsync(
+                user, request.CurrentPassword ?? "", lockoutOnFailure: true);
+            if (current.IsLockedOut)
+                return Results.Problem(
+                    "Too many failed attempts. Try again in a few minutes.",
+                    statusCode: StatusCodes.Status429TooManyRequests);
+            if (!current.Succeeded)
+                return Results.Problem(
+                    "The current passphrase is incorrect.", statusCode: StatusCodes.Status400BadRequest);
+
             var result = await accounts.ChangeOwnPasswordAsync(
                 user, request.CurrentPassword ?? "", request.NewPassword ?? "");
             if (!result.Succeeded)
@@ -130,7 +139,9 @@ public static class AuthEndpoints
                 await signIn.RefreshSignInAsync(user);
 
             return Results.NoContent();
-        }).RequireAuthorization(AuthPolicies.SignedIn);
+        })
+        .RequireAuthorization(AuthPolicies.SignedIn)
+        .RequireRateLimiting(AuthRateLimiting.Policy);
 
         return app;
     }

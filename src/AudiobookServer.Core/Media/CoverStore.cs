@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace AudiobookServer.Core.Media;
 
 public interface ICoverStore
@@ -37,8 +35,14 @@ public static class CoverThumbnails
 /// book ID. Book IDs survive rescans, so the file name is stable; extracting on every
 /// request would mean running ffmpeg per image view.
 /// </summary>
-public class FfmpegCoverStore(string directory, string executable = "ffmpeg") : ICoverStore
+public class FfmpegCoverStore(string directory, string executable = "ffmpeg", TimeSpan? timeout = null) : ICoverStore
 {
+    /// <summary>
+    /// Pulling one picture out of a file or scaling one image takes well under a second;
+    /// a run this long is stuck (see ExternalProcess).
+    /// </summary>
+    private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromSeconds(60);
+
     private readonly string _directory = Path.GetFullPath(directory);
     private string ThumbnailDirectory => Path.Combine(_directory, "thumbs");
 
@@ -106,13 +110,25 @@ public class FfmpegCoverStore(string directory, string executable = "ffmpeg") : 
             _ => new[] { "-c:v", "mjpeg", "-q:v", "2" }
         };
 
-        var args = new List<string> { "-v", "error", "-y", "-i", source.AudioPath, "-map", $"0:{source.Picture.StreamIndex}" };
+        var args = new List<string> { "-v", "error", "-y" };
+        args.AddRange(ExternalProcess.InputGuard);
+        args.AddRange(["-i", source.AudioPath, "-map", $"0:{source.Picture.StreamIndex}"]);
         args.AddRange(codecArgs);
         // image2 with -update 1 writes a single image to a plain file name. The format
         // is explicit because the .tmp extension tells ffmpeg nothing.
         args.AddRange(["-frames:v", "1", "-update", "1", "-f", "image2", tempPath]);
 
-        var (exitCode, stderr) = await RunAsync(args, ct);
+        int exitCode;
+        string stderr;
+        try
+        {
+            (exitCode, stderr) = await RunAsync(args, ct);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new MediaProbeException($"{ex.Message} (extracting cover from '{source.AudioPath}')");
+        }
+
         if (exitCode != 0 || !File.Exists(tempPath) || new FileInfo(tempPath).Length == 0)
             throw new MediaProbeException($"ffmpeg exited {exitCode} extracting cover from '{source.AudioPath}': {stderr.Trim()}");
     }
@@ -141,6 +157,13 @@ public class FfmpegCoverStore(string directory, string executable = "ffmpeg") : 
         if (IsCurrent(thumbnail, source))
             return thumbnail;
 
+        // A cover ffmpeg couldn't scale isn't tried again until it changes: otherwise
+        // every request for it would start another ffmpeg. Named like the thumbnail, so
+        // storing a new cover deletes it with the rest (DeleteThumbnails).
+        var failed = thumbnail + ".failed";
+        if (IsCurrent(failed, source))
+            return null;
+
         await _thumbnailing.WaitAsync(ct);
         var tempPath = $"{thumbnail}.{Guid.NewGuid():N}.tmp";
         try
@@ -152,18 +175,28 @@ public class FfmpegCoverStore(string directory, string executable = "ffmpeg") : 
             // Longest side to `size`, keeping the aspect ratio, never enlarging.
             var scale = $"scale=w='min(iw,{size})':h='min(ih,{size})':force_original_aspect_ratio=decrease";
             var (exitCode, _) = await RunAsync(
-                ["-v", "error", "-y", "-i", source, "-vf", scale, "-frames:v", "1", "-update", "1",
+                ["-v", "error", "-y", .. ExternalProcess.InputGuard, "-i", source, "-vf", scale, "-frames:v", "1", "-update", "1",
                  "-c:v", "mjpeg", "-q:v", "4", "-f", "image2", tempPath], ct);
 
             if (exitCode != 0 || !File.Exists(tempPath) || new FileInfo(tempPath).Length == 0)
+            {
+                MarkFailed(failed);
                 return null;
+            }
 
             File.Move(tempPath, thumbnail, overwrite: true);
             return thumbnail;
         }
+        catch (TimeoutException)
+        {
+            // Stuck on this image (and killed): don't try it again.
+            MarkFailed(failed);
+            return null;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // ffmpeg missing or unhappy with the image: the original still works.
+            // ffmpeg missing or unhappy with the image: the original still works. Not
+            // marked: a missing ffmpeg is fixed by installing it, not by a new cover.
             return null;
         }
         finally
@@ -178,25 +211,13 @@ public class FfmpegCoverStore(string directory, string executable = "ffmpeg") : 
 
     private async Task<(int ExitCode, string Stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(executable)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var arg in args)
-            psi.ArgumentList.Add(arg);
+        var run = await ExternalProcess.RunAsync(executable, args, _timeout, ct);
+        return (run.ExitCode, run.Stderr);
+    }
 
-        using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Could not start {executable}.");
-
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
-        var stderr = await stderrTask;
-        await stdoutTask;
-        return (process.ExitCode, stderr);
+    private static void MarkFailed(string marker)
+    {
+        try { File.WriteAllText(marker, ""); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best effort */ }
     }
 
     public string? Resolve(string fileName)

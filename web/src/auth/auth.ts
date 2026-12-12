@@ -99,9 +99,10 @@ export async function login(username: string, password: string): Promise<void> {
     if (e instanceof HttpError && e.status === 429) {
       throw new Error(e.detail ?? 'Too many attempts. Try again in a few minutes.', { cause: e })
     }
-    // Only said to someone with the right passphrase (see the login endpoint).
+    // A locked or disabled account is a 429 (above) since 2026-12; a 403 now means
+    // the request itself was refused (e.g. the cross-origin check).
     if (e instanceof HttpError && e.status === 403) {
-      throw new Error(e.detail ?? 'This account is disabled.', { cause: e })
+      throw new Error(e.detail ?? 'The server refused the sign-in.', { cause: e })
     }
     throw new Error('The server couldn’t be reached. Try again in a moment.', { cause: e })
   }
